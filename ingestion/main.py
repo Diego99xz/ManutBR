@@ -12,7 +12,7 @@ Environment variables required:
 """
 
 import os
-import io
+import json
 import logging
 import datetime
 
@@ -89,12 +89,31 @@ def read_gcs_file(blob: storage.Blob) -> pd.DataFrame:
             f"Formato nao suportado: {blob.name}. "
             f"A ingestao espera arquivos JSON (array de objetos ou NDJSON)."
         )
-    data = blob.download_as_bytes()
-    text = data.decode("utf-8").strip()
+    text = blob.download_as_bytes().decode("utf-8-sig").strip()
     if not text:
         raise ValueError(f"Arquivo vazio: {blob.name}")
-    is_ndjson = text.startswith("{")
-    return pd.read_json(io.BytesIO(data), lines=is_ndjson)
+
+    try:
+        records = json.loads(text)
+    except json.JSONDecodeError:
+        decoder = json.JSONDecoder()
+        records = []
+        position = 0
+        while position < len(text):
+            while position < len(text) and text[position].isspace():
+                position += 1
+            if position == len(text):
+                break
+            record, position = decoder.raw_decode(text, position)
+            records.append(record)
+
+    if isinstance(records, dict):
+        records = [records]
+    if not isinstance(records, list) or any(not isinstance(record, dict) for record in records):
+        raise ValueError(
+            f"Formato JSON inválido em {blob.name}: esperado objeto(s) JSON."
+        )
+    return pd.DataFrame.from_records(records)
 
 
 def move_to_processed(blob: storage.Blob) -> None:
